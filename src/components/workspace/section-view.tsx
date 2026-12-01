@@ -144,7 +144,10 @@ export function SectionView({
                 url.searchParams.set("fy", value);
                 startYearChange(() => router.push(`${url.pathname}${url.search}`, { scroll: false }));
               }}
-              options={financialYearOptions.map((option) => ({ value: String(option.value), label: option.label }))}
+              options={financialYearOptions.map((option) => ({
+                value: String(option.value),
+                label: paymentView === "History" ? `Export ${option.label}` : option.label,
+              }))}
             />
             {exportButton}
           </div>
