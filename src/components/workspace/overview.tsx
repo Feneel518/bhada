@@ -28,6 +28,8 @@ export function Overview({
   onAddProperty,
   onRecordPayment,
   onViewPayments,
+  onViewBills,
+  onOpenPayment,
   onViewProperties,
   firstName,
   collection,
@@ -42,6 +44,8 @@ export function Overview({
   onAddProperty: () => void;
   onRecordPayment: () => void;
   onViewPayments: () => void;
+  onViewBills: () => void;
+  onOpenPayment: (payment: PaymentRecord) => void;
   onViewProperties: () => void;
   firstName: string;
   collection: React.ReactNode;
@@ -79,8 +83,6 @@ export function Overview({
         </div>
       </div>
 
-      {collection}
-
       <section className={styles.rentSummary} aria-label="This month's rent summary">
         <div className={styles.collectionHeadline}>
           <div><p>Rent collected / {rentBilling.periodLabel}</p><h2>{formatCurrency(rentBilling.paidThisMonth)}</h2></div>
@@ -94,13 +96,15 @@ export function Overview({
           <div><span>Total pending</span><strong>{formatCurrency(rentBilling.pendingTotal)}</strong></div>
           <div><span>Properties</span><strong>{totalProperties}</strong></div>
         </div>
-        <Button variant="ghost" onClick={onViewPayments} className="mt-4 w-full justify-between">
+        <Button variant="ghost" onClick={rentBilling.overdueCount ? onViewBills : onViewPayments} className="mt-2 w-full justify-between">
           {rentBilling.overdueCount ? `${rentBilling.overdueCount} overdue bill${rentBilling.overdueCount === 1 ? "" : "s"} to review` : "View bills and payments"}<ArrowUpRight data-icon="inline-end" />
         </Button>
       </section>
 
+      {collection}
+
       <div className="mt-4 grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-        <PaymentTable rows={rows} onViewAll={onViewPayments} />
+        <PaymentTable rows={rows} onViewAll={onViewPayments} onOpenPayment={onOpenPayment} />
         <section className="min-w-0 overflow-hidden rounded-[20px] border border-[#e7e9ef] bg-white p-5 shadow-[0_1px_2px_rgba(25,29,41,.02)] sm:p-6">
           <div className="flex flex-col gap-3 min-[380px]:flex-row min-[380px]:items-start min-[380px]:justify-between min-[380px]:gap-4">
             <div>

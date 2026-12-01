@@ -6,12 +6,23 @@ import {
   electricityBill,
   landlord,
   paymentAllocation,
+  paymentMethod,
   paymentReceipt,
   property,
   rentBill,
   tenant,
   unit,
 } from "@/db/schema";
+
+export type PaymentAllocationRecord = {
+  id: string;
+  chargeType: "rent" | "light_bill" | "other";
+  description: string;
+  billReference: string;
+  amount: string;
+  gstRate: string;
+  totalAmount: string;
+};
 
 export type PaymentRecord = {
   id: string;
@@ -24,8 +35,11 @@ export type PaymentRecord = {
   paidAt: string;
   status: "Paid" | "Pending" | "Overpaid";
   balance: number;
-  method: string;
+  method: (typeof paymentMethod.enumValues)[number];
   allocationMode: "lump_sum" | "bill_wise";
+  reference: string;
+  note: string;
+  allocations: PaymentAllocationRecord[];
   summary: string;
   initials: string;
   color: string;
@@ -61,6 +75,8 @@ export async function getPayments(userId: string): Promise<PaymentRecord[]> {
       paidAt: paymentReceipt.paidAt,
       method: paymentReceipt.method,
       allocationMode: paymentReceipt.allocationMode,
+      reference: paymentReceipt.reference,
+      note: paymentReceipt.note,
     })
     .from(paymentReceipt)
     .innerJoin(landlord, eq(paymentReceipt.landlordId, landlord.id))
@@ -75,12 +91,18 @@ export async function getPayments(userId: string): Promise<PaymentRecord[]> {
   const [allocations, tenantBalances] = await Promise.all([
     db
       .select({
+        id: paymentAllocation.id,
         receiptId: paymentAllocation.paymentReceiptId,
         chargeType: paymentAllocation.chargeType,
         description: paymentAllocation.description,
+        billReference: paymentAllocation.billReference,
+        amount: paymentAllocation.amountBeforeGst,
+        gstRate: paymentAllocation.gstRate,
+        totalAmount: paymentAllocation.totalAmount,
       })
       .from(paymentAllocation)
-      .where(inArray(paymentAllocation.paymentReceiptId, receipts.map((item) => item.id))),
+      .where(inArray(paymentAllocation.paymentReceiptId, receipts.map((item) => item.id)))
+      .orderBy(paymentAllocation.createdAt, paymentAllocation.id),
     db
       .select({
         tenantId: tenant.id,
@@ -106,15 +128,11 @@ export async function getPayments(userId: string): Promise<PaymentRecord[]> {
       .where(eq(landlord.userId, userId)),
   ]);
 
-  const summaries = new Map<string, string[]>();
-  for (const allocation of allocations) {
-    const label =
-      allocation.chargeType === "rent"
-        ? "Rent"
-        : allocation.chargeType === "light_bill"
-          ? "Light bill"
-          : allocation.description || "Other";
-    summaries.set(allocation.receiptId, [...(summaries.get(allocation.receiptId) ?? []), label]);
+  const receiptAllocations = new Map<string, PaymentAllocationRecord[]>();
+  for (const { receiptId, ...allocation } of allocations) {
+    const items = receiptAllocations.get(receiptId) ?? [];
+    items.push({ ...allocation, description: allocation.description ?? "", billReference: allocation.billReference ?? "" });
+    receiptAllocations.set(receiptId, items);
   }
 
   const balances = new Map(tenantBalances.map((item) => {
@@ -150,10 +168,15 @@ export async function getPayments(userId: string): Promise<PaymentRecord[]> {
     balance: balances.get(receipt.tenantId)?.balance ?? 0,
     method: receipt.method,
     allocationMode: receipt.allocationMode,
+    reference: receipt.reference ?? "",
+    note: receipt.note ?? "",
+    allocations: receiptAllocations.get(receipt.id) ?? [],
     summary:
       receipt.allocationMode === "lump_sum"
         ? "Lump sum"
-        : [...new Set(summaries.get(receipt.id) ?? [])].join(", "),
+        : [...new Set(receiptAllocations.get(receipt.id)?.map((item) =>
+          item.chargeType === "rent" ? "Rent" : item.chargeType === "light_bill" ? "Light bill" : item.description || "Other",
+        ))].join(", "),
     initials: initials(receipt.tenantName),
     color: colorFor(receipt.tenantId),
   }));

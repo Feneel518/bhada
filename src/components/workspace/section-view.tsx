@@ -1,5 +1,7 @@
 "use client";
 
+import { useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { Building2, Download, Plus, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FormSelect } from "@/components/ui/form-controls";
@@ -13,11 +15,17 @@ import { PaymentTable } from "@/components/workspace/payment-table";
 import { ElectricityBillTable, RentBillTable } from "@/components/workspace/bill-tables";
 import { TenantList } from "@/components/workspace/tenant-list";
 import { PropertyCard } from "@/components/workspace/property-card";
+import { cn } from "@/lib/utils";
+
+const paymentViews = ["History", "Rent bills", "Electricity"] as const;
+export type PaymentView = (typeof paymentViews)[number];
 
 export function SectionView({
   section,
   payments: rows,
-  focusedPaymentId,
+  onOpenPayment,
+  paymentView,
+  onPaymentViewChange,
   rentBilling,
   electricityBills,
   financialYearStart,
@@ -43,7 +51,9 @@ export function SectionView({
 }: {
   section: string;
   payments: PaymentRecord[];
-  focusedPaymentId?: string;
+  onOpenPayment: (payment: PaymentRecord) => void;
+  paymentView: PaymentView;
+  onPaymentViewChange: (view: PaymentView) => void;
   rentBilling: RentBillingSummary;
   electricityBills: ElectricityBillRecord[];
   financialYearStart: number;
@@ -67,10 +77,11 @@ export function SectionView({
   portalInviteHref?: (tenant: TenantRecord) => string;
   onImport?: () => void;
 }) {
+  const router = useRouter();
+  const [changingYear, startYearChange] = useTransition();
   const descriptions: Record<string, string> = {
     Properties: "Manage buildings, units, and occupancy.",
     Tenants: "Keep every tenant and lease in one place.",
-    Payments: "Track paid, pending, and overdue rent.",
   };
   function exportSection() {
     const params = new URLSearchParams({ section });
@@ -89,6 +100,68 @@ export function SectionView({
         ? tenants.length > 0
         : rentBilling.bills.length > 0 || electricityBills.length > 0 || rows.length > 0;
   const canExport = portfolioActive && hasExportData;
+  const exportButton = (
+    <Button
+      type="button"
+      variant="outline"
+      onClick={exportSection}
+      disabled={!canExport || changingYear}
+      title={!portfolioActive ? "CSV export is included with Portfolio." : undefined}
+    >
+      <Download className="size-4" /> Export CSV
+    </Button>
+  );
+
+  if (section === "Payments") {
+    return (
+      <div className="space-y-3 sm:space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-[28px] leading-tight tracking-tight sm:text-[34px]">Payments</h1>
+          <Button onClick={onRecordPayment}><Plus className="size-4" /> Record payment</Button>
+        </div>
+        <div role="group" aria-label="Payment views" className="grid grid-cols-3 border border-border bg-card sm:flex">
+          {paymentViews.map((view) => (
+            <button key={view} type="button" aria-pressed={paymentView === view} onClick={() => onPaymentViewChange(view)} className={cn(
+              "min-h-11 border-b-2 px-1 text-sm font-semibold focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring sm:px-6",
+              paymentView === view ? "border-primary bg-primary/10 text-primary" : "border-transparent text-muted-foreground hover:text-foreground",
+            )}>{view}</button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2" aria-busy={changingYear}>
+          {paymentView === "Electricity" && (
+            <Button type="button" variant="outline" onClick={onAddElectricityBill}>
+              <Plus className="size-4" /> Add electricity bill
+            </Button>
+          )}
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <FormSelect
+              aria-label={paymentView === "History" ? "Financial year for CSV export" : "Financial year"}
+              className="h-11 w-auto max-w-full text-xs font-semibold"
+              disabled={changingYear}
+              value={String(financialYearStart)}
+              onValueChange={(value) => {
+                const url = new URL(window.location.href);
+                url.searchParams.set("fy", value);
+                startYearChange(() => router.push(`${url.pathname}${url.search}`, { scroll: false }));
+              }}
+              options={financialYearOptions.map((option) => ({
+                value: String(option.value),
+                label: paymentView === "History" ? `Export ${option.label}` : option.label,
+              }))}
+            />
+            {exportButton}
+          </div>
+        </div>
+        {paymentView === "History" ? (
+          <PaymentTable rows={rows} onOpenPayment={onOpenPayment} />
+        ) : paymentView === "Rent bills" ? (
+          <RentBillTable key={financialYearStart} bills={rentBilling.bills} financialYearLabel={rentBilling.financialYearLabel} onViewBill={onViewRentBill} />
+        ) : (
+          <ElectricityBillTable key={financialYearStart} bills={electricityBills} financialYearLabel={rentBilling.financialYearLabel} onViewBill={onViewElectricityBill} />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="animate-rise">
@@ -99,30 +172,17 @@ export function SectionView({
           <p className="mt-1 text-[13px] text-[#747b8b] sm:text-sm">{descriptions[section]}</p>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={exportSection}
-            disabled={!canExport}
-            title={!portfolioActive ? "CSV export is included with Portfolio." : undefined}
-          >
-            <Download className="size-4" /> Export CSV
-          </Button>
+          {exportButton}
           {(section === "Properties" || section === "Tenants") && onImport && (
             <Button variant="outline" onClick={onImport}>
               <Upload className="size-4" /> Import from Excel
             </Button>
           )}
-          {section === "Payments" && (
-            <Button variant="outline" onClick={onAddElectricityBill}>
-              <Plus className="size-4" /> Add electricity bill
-            </Button>
-          )}
           <Button
-            onClick={section === "Properties" ? onAddProperty : section === "Tenants" ? onAddTenant : onRecordPayment}
+            onClick={section === "Properties" ? onAddProperty : onAddTenant}
             className="col-span-2 sm:col-auto"
           >
-            <Plus className="size-4" /> {section === "Properties" ? "Add property" : section === "Payments" ? "Record payment" : `Add ${section.slice(0, -1).toLowerCase()}`}
+            <Plus className="size-4" /> {section === "Properties" ? "Add property" : "Add tenant"}
           </Button>
         </div>
       </div>
@@ -151,7 +211,7 @@ export function SectionView({
               </div>
             </div>
           )
-        ) : section === "Tenants" ? (
+        ) : (
           <TenantList
             tenants={tenants}
             onAdd={onAddTenant}
@@ -160,37 +220,6 @@ export function SectionView({
             portalInviteHref={portalInviteHref}
             onView={onViewTenant}
           />
-        ) : (
-          <div className="space-y-4">
-            <div className="flex flex-col gap-3 rounded-[20px] border border-[#e7e9ef] bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-              <div>
-                <p className="text-xs font-bold text-[#4d5362]">Financial year</p>
-                <p className="mt-1 text-[11px] text-[#8b91a0]">Only the selected April–March period is loaded.</p>
-              </div>
-              <FormSelect
-                className="h-10 w-full rounded-xl border border-[#dfe2e9] bg-[#fafafd] px-3 text-sm font-semibold outline-none focus:border-[#aaaaf0] sm:w-44"
-                value={String(financialYearStart)}
-                onValueChange={(value) => {
-                  window.location.assign(`/dashboard?section=Payments&fy=${value}`);
-                }}
-                options={financialYearOptions.map((option) => ({
-                  value: String(option.value),
-                  label: option.label,
-                }))}
-              />
-            </div>
-            <RentBillTable
-              bills={rentBilling.bills}
-              financialYearLabel={rentBilling.financialYearLabel}
-              onViewBill={onViewRentBill}
-            />
-            <ElectricityBillTable
-              bills={electricityBills}
-              financialYearLabel={rentBilling.financialYearLabel}
-              onViewBill={onViewElectricityBill}
-            />
-            <PaymentTable rows={rows} focusedPaymentId={focusedPaymentId} />
-          </div>
         )}
       </div>
     </div>

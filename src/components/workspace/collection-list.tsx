@@ -5,6 +5,7 @@ import { Check, CircleCheck, MessageCircle, Plus, Send, Upload } from "lucide-re
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useLanguage } from "@/components/language-provider";
+import { ListPagination, rowsPerPage } from "@/components/workspace/list-pagination";
 import { collectionCounts, type CollectionRow } from "@/lib/collection";
 import { shareKey, type ShareLinks } from "@/lib/share-keys";
 import { reminderMessage, whatsappLink, whatsappNumber, type MessageLanguage } from "@/lib/whatsapp";
@@ -94,11 +95,13 @@ export function CollectionList({
   const [reminded, setReminded] = useState<Record<string, string>>({});
   const [remindQueue, setRemindQueue] = useState<CollectionRow[] | null>(null);
   const [showPaid, setShowPaid] = useState(false);
+  const [requestedPage, setPage] = useState(0);
   const counts = useMemo(() => collectionCounts(rows), [rows]);
   const overdueRows = rows.filter((row) => row.status === "overdue");
   const unpaidRows = rows.filter((row) => row.status !== "paid");
   const paidRows = rows.filter((row) => row.status === "paid");
   const visibleRows = showPaid ? rows : unpaidRows;
+  const page = Math.min(requestedPage, Math.max(0, Math.ceil(visibleRows.length / rowsPerPage) - 1));
   const linkOptions = { landlordName, upiId, shareLinks, language, portalUrlFor };
 
   useEffect(() => {
@@ -128,7 +131,7 @@ export function CollectionList({
 
   return (
     <section className="mt-4 overflow-hidden rounded-[20px] border border-border bg-card" aria-labelledby="collection-heading">
-      <div className="flex flex-col gap-3 p-5 pb-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
         <div>
           <h2 id="collection-heading" className="font-display text-base font-bold tracking-[-0.025em]">Collect rent</h2>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -154,11 +157,11 @@ export function CollectionList({
       )}
 
       <ul className="divide-y divide-border border-t border-border">
-        {visibleRows.map((row) => {
+        {visibleRows.slice(page * rowsPerPage, (page + 1) * rowsPerPage).map((row) => {
           const remindedToday = reminded[row.tenant.id] === today;
           const hasPhone = Boolean(whatsappNumber(row.tenant.phone));
           return (
-            <li key={row.tenant.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:gap-4 sm:px-6">
+            <li key={row.tenant.id} className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <span className="grid size-10 shrink-0 place-items-center rounded-full border border-[#e4c77a]/25 bg-[#e4c77a]/[0.08] text-xs font-extrabold text-[#e4c77a]">
                   {row.tenant.name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}
@@ -209,10 +212,11 @@ export function CollectionList({
           </li>
         )}
       </ul>
+      <ListPagination page={page} count={visibleRows.length} onChange={setPage} />
       {paidRows.length > 0 && (
         <button
           type="button"
-          onClick={() => setShowPaid((current) => !current)}
+          onClick={() => { setShowPaid((current) => !current); setPage(0); }}
           className="w-full border-t border-border py-3 text-xs font-semibold text-muted-foreground hover:text-foreground"
         >
           {showPaid ? "Hide paid tenants" : `Show ${paidRows.length} paid tenant${paidRows.length === 1 ? "" : "s"}`}

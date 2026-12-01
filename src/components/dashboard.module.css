@@ -434,11 +434,11 @@
 }
 
 /* A compact rent ledger: amount first, thin rules, actions near the thumb. */
-.rentSummary { margin-top: 24px; padding: 24px; }
+.rentSummary { margin-top: 16px; padding: 18px; }
 .collectionHeadline { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .collectionHeadline p { color: var(--muted-foreground); font-size: 13px; }
 .collectionHeadline h2 { margin-top: 6px; font-family: var(--font-body), sans-serif; font-size: clamp(30px, 6vw, 44px); font-weight: 600; letter-spacing: -.05em; font-variant-numeric: tabular-nums; line-height: 1.2; }
-.collectionTrack { height: 4px; overflow: hidden; margin-block: 22px; background: var(--border); border-radius: 4px; }
+.collectionTrack { height: 4px; overflow: hidden; margin-block: 15px; background: var(--border); border-radius: 4px; }
 .collectionTrack span { display: block; height: 100%; background: var(--primary); }
 .rentSummaryDetails { display: grid; grid-template-columns: 1fr 1fr .6fr; gap: 14px; }
 .rentSummaryDetails > div { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
