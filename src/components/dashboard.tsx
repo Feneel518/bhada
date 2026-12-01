@@ -877,6 +877,7 @@ export function Dashboard({
           open
           onOpenChange={setPaymentOpen}
           tenants={writableTenants}
+          rentBills={overviewRentBilling.nextUnpaidBills}
           initialTenantId={paymentPrefill?.tenantId}
           initialAmount={paymentPrefill?.amount}
           landlordName={landlordName}

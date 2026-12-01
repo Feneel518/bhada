@@ -57,7 +57,7 @@ export function FormSelect({
   return (
     <>
       {name && <input type="hidden" name={name} value={selectedValue} />}
-      <Select value={selectedValue || undefined} onValueChange={change} required={required} disabled={disabled}>
+      <Select value={selectedValue} onValueChange={change} required={required} disabled={disabled}>
         <SelectTrigger className={className} aria-invalid={invalid} aria-label={ariaLabel}>
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
