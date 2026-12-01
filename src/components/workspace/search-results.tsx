@@ -12,6 +12,7 @@ export function DashboardSearchResults({
   count,
   results,
   onNavigate,
+  onOpenPayment,
 }: {
   id?: string;
   className?: string;
@@ -21,7 +22,8 @@ export function DashboardSearchResults({
     tenants: TenantRecord[];
     payments: PaymentRecord[];
   };
-  onNavigate: (section: "Properties" | "Tenants" | "Payments") => void;
+  onNavigate: (section: "Properties" | "Tenants") => void;
+  onOpenPayment: (payment: PaymentRecord) => void;
 }) {
   return (
     <div
@@ -66,8 +68,8 @@ export function DashboardSearchResults({
                   key={payment.id}
                   icon={CreditCard}
                   title={payment.tenant}
-                  description={`${payment.receiptNumber} · ${formatCurrency(payment.amount)} · ${payment.status}`}
-                  onClick={() => onNavigate("Payments")}
+                  description={`${payment.receiptNumber} · ${formatCurrency(payment.amount)}`}
+                  onClick={() => onOpenPayment(payment)}
                 />
               ))}
             </SearchResultGroup>

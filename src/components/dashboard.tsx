@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Building2, ChartNoAxesCombined, CircleDollarSign, CreditCard, HelpCircle, Home, Menu, Search, Settings, LogOut, Sparkles, Users, X } from "lucide-react";
 import { toast } from "sonner";
@@ -33,9 +34,10 @@ import type { SubscriptionView } from "@/lib/plans";
 import { HelpCenter } from "@/components/workspace/help-center";
 import { DashboardSearchResults } from "@/components/workspace/search-results";
 import { Overview } from "@/components/workspace/overview";
-import { SectionView } from "@/components/workspace/section-view";
+import { SectionView, type PaymentView } from "@/components/workspace/section-view";
 import { ElectricityBillDialog } from "@/components/workspace/electricity-bill-dialog";
 import { RecordPaymentDialog } from "@/components/workspace/record-payment-dialog";
+import { PaymentDetailDialog } from "@/components/workspace/payment-detail-dialog";
 import { PropertyDialog } from "@/components/workspace/property-dialog";
 import { UnitDialog } from "@/components/workspace/unit-dialog";
 import { TenantDialog } from "@/components/workspace/tenant-dialog";
@@ -68,21 +70,12 @@ const ProfileForm = dynamic(
 
 type DashboardSection = "Overview" | "Properties" | "Tenants" | "Payments" | "Profile" | "Help center";
 
-const nav: { label: Exclude<DashboardSection, "Profile" | "Help center">; href: string; icon: typeof Home }[] = [
-  { label: "Overview", href: "/dashboard", icon: Home },
-  { label: "Properties", href: "/dashboard?section=Properties", icon: Building2 },
-  { label: "Tenants", href: "/dashboard?section=Tenants", icon: Users },
-  { label: "Payments", href: "/dashboard?section=Payments", icon: CreditCard },
+const nav: { label: Exclude<DashboardSection, "Profile" | "Help center">; icon: typeof Home }[] = [
+  { label: "Overview", icon: Home },
+  { label: "Payments", icon: CreditCard },
+  { label: "Properties", icon: Building2 },
+  { label: "Tenants", icon: Users },
 ];
-
-const sectionHrefs: Record<DashboardSection, string> = {
-  Overview: "/dashboard",
-  Properties: "/dashboard?section=Properties",
-  Tenants: "/dashboard?section=Tenants",
-  Payments: "/dashboard?section=Payments",
-  Profile: "/dashboard?section=Profile",
-  "Help center": "/dashboard?section=Help%20center",
-};
 
 const dashboardSections = new Set<DashboardSection>([
   "Overview",
@@ -151,11 +144,16 @@ export function Dashboard({
   meterReadings?: PendingMeterReading[];
   appUrl: string;
 }) {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const [active, setActive] = useState<DashboardSection>(initialSection);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [profileSection, setProfileSection] = useState<"plan" | "payouts" | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
+  const [selectedPaymentId, setSelectedPaymentId] = useState<string | null>(null);
+  const [editingPayment, setEditingPayment] = useState<PaymentRecord | null>(null);
+  const [paymentView, setPaymentView] = useState<PaymentView>("History");
   const [paymentPrefill, setPaymentPrefill] = useState<{ tenantId: string; amount: number; claim?: LandlordClaim } | null>(null);
   const [electricityBillOpen, setElectricityBillOpen] = useState(false);
   const [meterSubmission, setMeterSubmission] = useState<MeterSubmissionPrefill | undefined>(undefined);
@@ -171,7 +169,6 @@ export function Dashboard({
   const [profileTenant, setProfileTenant] = useState<TenantRecord | null>(null);
   const [ledgerTenant, setLedgerTenant] = useState<TenantRecord | null>(null);
   const [billDocument, setBillDocument] = useState<BillDocument | null>(null);
-  const [focusedPaymentId, setFocusedPaymentId] = useState<string | null>(null);
   const [focusedSubscriptionReceiptId, setFocusedSubscriptionReceiptId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -185,6 +182,7 @@ export function Dashboard({
   const writableProperties = properties.filter((item) => rentalAccess.propertyIds.includes(item.id))
     .map((item) => ({ ...item, units: item.units.filter((rental) => rentalAccess.unitIds.includes(rental.id)) }));
   const writableTenants = tenants.filter((item) => rentalAccess.unitIds.includes(item.unitId));
+  const selectedPayment = payments.find((payment) => payment.id === selectedPaymentId);
   const outstandingFor = (tenantId: string | null) =>
     tenantId
       ? tenantAnalytics.find((item) => item.tenantId === tenantId)?.totalPending ?? 0
@@ -250,6 +248,7 @@ export function Dashboard({
       toast.error("This tenant's rental is read-only on your current plan.");
       return;
     }
+    setEditingPayment(null);
     setPaymentPrefill({ tenantId: claim.tenantId, amount: claim.amount, claim });
     setPaymentOpen(true);
   }
@@ -259,6 +258,7 @@ export function Dashboard({
       toast.error("This tenant's rental is read-only on your current plan.");
       return;
     }
+    setEditingPayment(null);
     setPaymentPrefill(row ? { tenantId: row.tenant.id, amount: row.outstanding } : null);
     setPaymentOpen(true);
   }
@@ -267,7 +267,7 @@ export function Dashboard({
     const query = deferredSearch.trim().toLowerCase();
     if (!query) return payments;
     return payments.filter((payment) =>
-      `${payment.tenant} ${payment.property} ${payment.status} ${payment.receiptNumber} ${payment.method} ${payment.summary} ${payment.date}`
+      `${payment.tenant} ${payment.property} ${payment.status} ${payment.receiptNumber} ${payment.reference} ${payment.method} ${payment.summary} ${payment.date}`
         .toLowerCase()
         .includes(query),
     );
@@ -334,24 +334,30 @@ export function Dashboard({
     return () => window.clearTimeout(timer);
   }, []);
 
-  useEffect(() => {
-    if (active !== "Payments" || !focusedPaymentId) return;
-    const frame = window.requestAnimationFrame(() => {
-      document.getElementById("notification-payment-target")?.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [active, focusedPaymentId]);
+  function hrefFor(section: DashboardSection) {
+    const params = new URLSearchParams(searchParams.toString());
+    if (section === "Overview") params.delete("section");
+    else params.set("section", section);
+    const query = params.toString();
+    return query ? `${pathname}?${query}` : pathname;
+  }
 
-  function navigateToSection(section: DashboardSection) {
+  function navigateToSection(section: DashboardSection, view: PaymentView = "History") {
     setActive(section);
     setSidebarOpen(false);
-    const href = sectionHrefs[section];
+    if (section === "Payments") setPaymentView(view);
+    const href = hrefFor(section);
     if (`${window.location.pathname}${window.location.search}` !== href) {
       window.history.pushState(null, "", href);
     }
+    if (section !== active) window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  function openPaymentResult(payment: PaymentRecord) {
+    setSearchOpen(false);
+    setSearch("");
+    navigateToSection("Payments");
+    setSelectedPaymentId(payment.id);
   }
 
   function openSectionLink(event: React.MouseEvent<HTMLAnchorElement>, section: DashboardSection) {
@@ -372,13 +378,13 @@ export function Dashboard({
 
   function openNotification(notification: NotificationItem) {
     setSearch("");
-    setFocusedPaymentId(null);
+    setSelectedPaymentId(null);
     setFocusedSubscriptionReceiptId(null);
     navigateToSection(notification.section);
 
     switch (notification.target.type) {
       case "payment":
-        setFocusedPaymentId(notification.target.paymentId);
+        setSelectedPaymentId(notification.target.paymentId);
         break;
       case "rent_bill": {
         const { billId } = notification.target;
@@ -454,7 +460,7 @@ export function Dashboard({
   const navigationContent = (<>
         <div className="flex h-11 items-center justify-between px-2">
           <Link
-            href="/dashboard"
+            href={hrefFor("Overview")}
             onClick={(event) => openSectionLink(event, "Overview")}
             className="flex items-center"
           >
@@ -468,12 +474,12 @@ export function Dashboard({
           </Button>
         </div>
 
-        <nav className="mt-8 space-y-1">
+        <nav className="mt-6 space-y-1" aria-label="Workspace navigation">
           <p className="mb-3 px-3 text-[10px] font-bold uppercase tracking-[0.16em] text-[#a1a6b3]">Workspace</p>
           {nav.map((item) => (
             <Link
               key={item.label}
-              href={item.href}
+              href={hrefFor(item.label)}
               onClick={(event) => openSectionLink(event, item.label)}
               aria-current={active === item.label ? "page" : undefined}
               className={cn(
@@ -505,7 +511,7 @@ export function Dashboard({
             </Link>
           )}
           <Link
-            href="/dashboard?section=Profile"
+            href={hrefFor("Profile")}
             onClick={(event) => openSectionLink(event, "Profile")}
             aria-current={active === "Profile" ? "page" : undefined}
             className={cn(
@@ -518,7 +524,7 @@ export function Dashboard({
             <Settings className="size-[18px]" /> Settings
           </Link>
           <Link
-            href="/dashboard?section=Help%20center"
+            href={hrefFor("Help center")}
             onClick={(event) => openSectionLink(event, "Help center")}
             aria-current={active === "Help center" ? "page" : undefined}
             className={cn(
@@ -563,7 +569,7 @@ export function Dashboard({
 
         <div className="mt-4 flex items-center rounded-xl px-2 py-2">
           <Link
-            href="/dashboard?section=Profile"
+            href={hrefFor("Profile")}
             onClick={(event) => openSectionLink(event, "Profile")}
             className="flex min-w-0 flex-1 items-center gap-3 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e4c77a]/70"
             aria-label="Open profile settings"
@@ -648,6 +654,7 @@ export function Dashboard({
                 className="absolute left-0 right-0 top-[calc(100%+10px)]"
                 count={searchResultCount}
                 results={searchResults}
+                onOpenPayment={openPaymentResult}
                 onNavigate={(section) => {
                   navigateToSection(section);
                   setSearchOpen(false);
@@ -711,6 +718,7 @@ export function Dashboard({
                 <DashboardSearchResults
                   count={searchResultCount}
                   results={searchResults}
+                  onOpenPayment={openPaymentResult}
                   onNavigate={(section) => {
                     navigateToSection(section);
                     setSearchOpen(false);
@@ -747,6 +755,8 @@ export function Dashboard({
               onAddProperty={() => openProperty()}
               onRecordPayment={() => openPayment()}
               onViewPayments={() => navigateToSection("Payments")}
+              onViewBills={() => navigateToSection("Payments", "Rent bills")}
+              onOpenPayment={(payment) => setSelectedPaymentId(payment.id)}
               onViewProperties={() => navigateToSection("Properties")}
               firstName={firstName}
               collection={(
@@ -784,8 +794,10 @@ export function Dashboard({
           ) : (
             <SectionView
               section={active}
-              payments={visiblePayments}
-              focusedPaymentId={focusedPaymentId ?? undefined}
+              payments={payments}
+              onOpenPayment={(payment) => setSelectedPaymentId(payment.id)}
+              paymentView={paymentView}
+              onPaymentViewChange={setPaymentView}
               rentBilling={rentBilling}
               electricityBills={electricityBills}
               financialYearStart={financialYearStart}
@@ -831,10 +843,10 @@ export function Dashboard({
       </main>
 
       <nav className={styles.mobileNav} aria-label="Primary navigation">
-        {nav.slice(0, 4).map((item) => (
+        {nav.map((item) => (
           <Link
             key={item.label}
-            href={item.href}
+            href={hrefFor(item.label)}
             onClick={(event) => openSectionLink(event, item.label)}
             aria-current={active === item.label ? "page" : undefined}
             className={cn(styles.mobileNavItem, active === item.label && styles.mobileNavItemActive)}
@@ -847,6 +859,19 @@ export function Dashboard({
           aria-label="More: settings and help" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}><Menu className="size-[19px]" /><span>More</span></button>
       </nav>
 
+      {selectedPayment && (
+        <PaymentDetailDialog
+          payment={selectedPayment}
+          receiptUrl={shareLinks[shareKey("receipt", selectedPayment.id)]}
+          onClose={() => setSelectedPaymentId(null)}
+          onEdit={writableTenants.some((item) => item.id === selectedPayment.tenantId) ? () => {
+            setEditingPayment(selectedPayment);
+            setSelectedPaymentId(null);
+            setPaymentPrefill(null);
+            setPaymentOpen(true);
+          } : undefined}
+        />
+      )}
       {paymentOpen && (
         <RecordPaymentDialog
           open
@@ -856,6 +881,7 @@ export function Dashboard({
           initialAmount={paymentPrefill?.amount}
           landlordName={landlordName}
           claim={paymentPrefill?.claim}
+          editing={editingPayment ?? undefined}
         />
       )}
       {electricityBillOpen && (
@@ -913,6 +939,10 @@ export function Dashboard({
           rentBills={rentBilling.bills}
           electricityBills={electricityBills}
           financialYearLabel={rentBilling.financialYearLabel}
+          onViewPayment={(payment) => {
+            setProfileTenant(null);
+            setSelectedPaymentId(payment.id);
+          }}
           onViewLedger={(tenant) => {
             setProfileTenant(null);
             setLedgerTenant(tenant);

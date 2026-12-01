@@ -97,6 +97,82 @@ test("a revoked trial stays revoked even when a new checkout is created", () => 
   assert.equal(plans.hasPortfolioAccess({ ...owner, subscriptionStatus: "created", trialStartedAt: new Date(Date.now() - 1000), trialEndsAt: new Date(Date.now() + 60000), trialRevoked: true }), false);
 });
 
+function paymentEditor({ receiptExists = true, writable = true, authenticated = true } = {}) {
+  const { drizzle } = require("drizzle-orm/neon-http");
+  const db = drizzle.mock();
+  const select = db.select.bind(db);
+  const reads = [];
+  const batches = [];
+  db.select = (fields) => ({
+    from: (table) => ({
+      where: (condition) => ({
+        limit: async (limit) => {
+          reads.push(select(fields).from(table).where(condition).limit(limit).toSQL());
+          return "number" in fields
+            ? receiptExists ? [{ id: "receipt-1", number: "RCPT-101", tenantId: "original-tenant" }] : []
+            : [{ id: "original-tenant", unitId: "unit-1" }];
+        },
+      }),
+    }),
+  });
+  db.batch = async (queries) => { batches.push(queries.map((query) => query.toSQL())); return []; };
+  const { updatePayment } = load("src/app/dashboard/payments/actions.ts", {
+    ...base(owner, authenticated),
+    "@/db": { db },
+    "@/lib/plan-access": { getRentalAccess: async () => ({ unitIds: writable ? ["unit-1"] : [] }), RENTAL_LOCK_MESSAGE: "locked" },
+    "@/lib/share-links": { shareUrl: async (kind, id) => `https://bhada.test/s/${kind}/${id}` },
+  });
+  const form = new FormData();
+  form.set("tenantId", "different-tenant");
+  form.set("claimId", "different-claim");
+  form.set("paidAt", "2026-11-10");
+  form.set("method", "cash");
+  form.set("reference", "REF-22");
+  form.set("allocationMode", "bill_wise");
+  form.set("allocations", JSON.stringify([
+    { chargeType: "rent", amount: "14000.00", gstRate: "0", billReference: "November" },
+    { chargeType: "light_bill", amount: "1000.00", gstRate: "18" },
+  ]));
+  return { edit: () => updatePayment("receipt-1", {}, form), form, reads, batches };
+}
+
+test("editing a payment preserves its receipt and tenant and replaces allocations in one batch", async () => {
+  const { edit, reads, batches } = paymentEditor();
+  const result = await edit();
+  assert.equal(result.status, "success");
+  assert.deepEqual(result.receipt, { id: "receipt-1", number: "RCPT-101", tenantId: "original-tenant", amount: 15180, shareUrl: "https://bhada.test/s/receipt/receipt-1" });
+  assert.deepEqual(reads[0].params, ["receipt-1", "owner", 1]);
+  assert.deepEqual(reads[1].params, ["original-tenant", "owner", 1]);
+  assert.equal(batches.length, 1);
+  const [update, remove, insert] = batches[0];
+  assert.equal(batches[0].length, 3);
+  assert.match(update.sql, /^update "payment_receipt".*where .*"landlord_id"/);
+  assert.ok(update.params.includes("15180.00"));
+  assert.ok(update.params.includes("2026-11-10T12:00:00.000Z"));
+  assert.ok(update.params.includes("REF-22"));
+  assert.match(remove.sql, /^delete from "payment_allocation"/);
+  assert.deepEqual(remove.params, ["receipt-1"]);
+  assert.match(insert.sql, /^insert into "payment_allocation"/);
+  assert.equal(insert.params.filter((value) => value === "receipt-1").length, 2);
+  assert.ok(insert.params.includes("1180.00"));
+});
+
+test("payment edits reject missing access and invalid input before writing", async () => {
+  for (const options of [{ authenticated: false }, { receiptExists: false }, { writable: false }]) {
+    const { edit, batches } = paymentEditor(options);
+    assert.equal((await edit()).status, "error");
+    assert.equal(batches.length, 0);
+  }
+  const { edit, form, reads, batches } = paymentEditor();
+  form.set("paidAt", "2026-02-30");
+  form.set("allocations", "[null]");
+  const result = await edit();
+  assert.ok(result.errors.paidAt);
+  assert.ok(result.errors.allocations);
+  assert.equal(reads.length, 0);
+  assert.equal(batches.length, 0);
+});
+
 test("trial activation builds a conditional single-use insert with server time", async () => {
   const { drizzle } = require("drizzle-orm/neon-http");
   const db = drizzle.mock();

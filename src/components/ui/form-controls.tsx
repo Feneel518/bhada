@@ -31,6 +31,8 @@ export function FormSelect({
   className,
   required,
   invalid,
+  disabled,
+  "aria-label": ariaLabel,
 }: {
   name?: string;
   options: Option[];
@@ -41,6 +43,8 @@ export function FormSelect({
   className?: string;
   required?: boolean;
   invalid?: boolean;
+  disabled?: boolean;
+  "aria-label"?: string;
 }) {
   const [internalValue, setInternalValue] = useState(defaultValue ?? "");
   const selectedValue = value ?? internalValue;
@@ -53,8 +57,8 @@ export function FormSelect({
   return (
     <>
       {name && <input type="hidden" name={name} value={selectedValue} />}
-      <Select value={selectedValue || undefined} onValueChange={change} required={required}>
-        <SelectTrigger className={className} aria-invalid={invalid}>
+      <Select value={selectedValue || undefined} onValueChange={change} required={required} disabled={disabled}>
+        <SelectTrigger className={className} aria-invalid={invalid} aria-label={ariaLabel}>
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>

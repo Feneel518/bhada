@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DatePickerInput, FormSelect } from "@/components/ui/form-controls";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { recordPayment, type PaymentActionState } from "@/app/dashboard/payments/actions";
+import { recordPayment, updatePayment, type PaymentActionState } from "@/app/dashboard/payments/actions";
+import type { PaymentRecord } from "@/lib/payments";
 import type { TenantRecord } from "@/lib/tenants";
 import { cn, formatCurrency } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
@@ -24,6 +25,13 @@ type AllocationDraft = {
 
 export const initialPaymentState: PaymentActionState = { status: "idle", message: "" };
 
+export const paymentMethodLabels = {
+  bank_transfer: "Bank transfer / UPI",
+  cash: "Cash",
+  check: "Cheque",
+  card: "Card",
+} satisfies Record<PaymentRecord["method"], string>;
+
 export function emptyAllocation(id = "initial"): AllocationDraft {
   return { id, chargeType: "rent", description: "", billReference: "", amount: "", gstRate: "0" };
 }
@@ -36,6 +44,7 @@ export function RecordPaymentDialog({
   initialAmount,
   landlordName,
   claim,
+  editing,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -43,23 +52,31 @@ export function RecordPaymentDialog({
   initialTenantId?: string;
   initialAmount?: number;
   landlordName: string;
+  editing?: PaymentRecord;
   /** Confirming a tenant's "I've paid": fills the form and links the receipt to the claim. */
   claim?: { id: string; paidOn: string; method: "upi" | "bank_transfer" | "cash" | "check"; reference: string; note: string };
 }) {
-  const [state, formAction, pending] = useActionState(recordPayment, initialPaymentState);
+  const [state, formAction, pending] = useActionState(editing ? updatePayment.bind(null, editing.id) : recordPayment, initialPaymentState);
   const { language } = useLanguage();
-  const [mode, setMode] = useState<"lump_sum" | "bill_wise">("lump_sum");
-  const [allocations, setAllocations] = useState<AllocationDraft[]>([
+  const [mode, setMode] = useState(editing?.allocationMode ?? "lump_sum");
+  const [reference, setReference] = useState(editing?.reference ?? claim?.reference ?? "");
+  const [note, setNote] = useState(editing?.note ?? claim?.note ?? "");
+  const [allocations, setAllocations] = useState<AllocationDraft[]>(editing?.allocations.length ? editing.allocations : [
     {
       ...emptyAllocation(),
       chargeType: "rent",
       description: "Monthly rent",
-      amount: initialAmount && initialAmount > 0 ? String(Math.round(initialAmount * 100) / 100) : "",
+      amount: editing ? String(editing.amount) : initialAmount && initialAmount > 0 ? String(Math.round(initialAmount * 100) / 100) : "",
     },
   ]);
 
   useEffect(() => {
     if (state.status !== "success") return;
+    if (editing) {
+      toast.success("Payment updated");
+      onOpenChange(false);
+      return;
+    }
     const receipt = state.receipt;
     const renter = receipt ? tenants.find((item) => item.id === receipt.tenantId) : undefined;
     toast.success("Payment recorded", {
@@ -85,15 +102,14 @@ export function RecordPaymentDialog({
         : undefined,
     });
     onOpenChange(false);
-  }, [landlordName, language, onOpenChange, state, tenants]);
+  }, [editing, landlordName, language, onOpenChange, state, tenants]);
 
   function changeMode(nextMode: "lump_sum" | "bill_wise") {
+    if (nextMode === mode) return;
     setMode(nextMode);
-    setAllocations(
-      nextMode === "lump_sum"
-        ? [{ ...emptyAllocation(), chargeType: "rent", description: "Monthly rent" }]
-        : [emptyAllocation()],
-    );
+    if (nextMode === "lump_sum" && allocations.length > 1) {
+      setAllocations([{ ...emptyAllocation(), description: "Monthly rent", amount: total.toFixed(2) }]);
+    }
   }
 
   function updateAllocation(id: string, values: Partial<AllocationDraft>) {
@@ -103,201 +119,204 @@ export function RecordPaymentDialog({
   }
 
   const total = allocations.reduce((sum, allocation) => {
-    const amount = Number(allocation.amount) || 0;
-    return sum + amount + (amount * (Number(allocation.gstRate) || 0)) / 100;
-  }, 0);
+    const paise = Math.round((Number(allocation.amount) || 0) * 100);
+    return sum + paise + Math.round((paise * (Number(allocation.gstRate) || 0)) / 100);
+  }, 0) / 100;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-[780px] overflow-y-auto">
-        <DialogTitle>{claim ? "Confirm tenant’s payment" : "Record a payment"}</DialogTitle>
-        <DialogDescription>
-          {claim
-            ? "Check the details against your bank or UPI app. Adjust the amount if you received something different."
-            : "Record a lump-sum receipt or allocate it bill by bill, including GST where applicable."}
-        </DialogDescription>
-        <form action={formAction} className="mt-6 space-y-5">
-          <input type="hidden" name="allocationMode" value={mode} />
-          {claim && <input type="hidden" name="claimId" value={claim.id} />}
-          <input
-            type="hidden"
-            name="allocations"
-            value={JSON.stringify(allocations.map((allocation) => ({
-              chargeType: allocation.chargeType,
-              description: allocation.description,
-              billReference: allocation.billReference,
-              amount: allocation.amount,
-              gstRate: allocation.gstRate,
-            })))}
-          />
-          <Field label="Tenant">
-            <FormSelect
-              required
-              className={inputClass}
-              name="tenantId"
-              defaultValue={initialTenantId}
-              invalid={Boolean(state.errors?.tenantId)}
-              placeholder="Select a tenant"
-              options={tenants.map((item) => ({
-                value: item.id,
-                label: `${item.name} — ${item.propertyName} · Unit ${item.unitNumber}`,
-              }))}
+    <Dialog open={open} onOpenChange={(nextOpen) => { if (!pending) onOpenChange(nextOpen); }}>
+      <DialogContent className="flex max-h-[90dvh] max-w-[780px] flex-col gap-0 overflow-hidden">
+        <div className="min-w-0 shrink-0 pr-8">
+          <DialogTitle>{editing ? "Edit payment" : claim ? "Confirm tenant’s payment" : "Record a payment"}</DialogTitle>
+          <DialogDescription>
+            {editing ? `${editing.receiptNumber} · ${editing.tenant}` : claim
+              ? "Check the details against your bank or UPI app. Adjust the amount if you received something different."
+              : "Record a lump-sum receipt or allocate it bill by bill, including GST where applicable."}
+          </DialogDescription>
+        </div>
+        <form action={formAction} className="mt-3 flex min-h-0 flex-col">
+          <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain px-px pb-3">
+            <input type="hidden" name="allocationMode" value={mode} />
+            {claim && <input type="hidden" name="claimId" value={claim.id} />}
+            <input
+              type="hidden"
+              name="allocations"
+              value={JSON.stringify(allocations.map((allocation) => ({
+                chargeType: allocation.chargeType,
+                description: allocation.description,
+                billReference: allocation.billReference,
+                amount: allocation.amount,
+                gstRate: allocation.gstRate,
+              })))}
             />
-            {state.errors?.tenantId && <FieldError message={state.errors.tenantId} />}
-          </Field>
+            {!editing && <Field label="Tenant">
+              <FormSelect
+                required
+                className={inputClass}
+                name="tenantId"
+                defaultValue={initialTenantId}
+                invalid={Boolean(state.errors?.tenantId)}
+                placeholder="Select a tenant"
+                options={tenants.map((item) => ({
+                  value: item.id,
+                  label: `${item.name} — ${item.propertyName} · Unit ${item.unitNumber}`,
+                }))}
+              />
+              {state.errors?.tenantId && <FieldError message={state.errors.tenantId} />}
+            </Field>}
 
-          <div>
-            <p className="mb-2 text-xs font-semibold text-white/65">Allocation</p>
-            <div className="grid grid-cols-2 border border-white/[0.08] bg-white/[0.02] p-1">
-              {([
-                ["lump_sum", "Lump sum"],
-                ["bill_wise", "Bill wise"],
-              ] as const).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => changeMode(value)}
-                  className={cn(
-                    "h-9 text-xs font-bold transition-colors",
-                    mode === value ? "bg-[#e4c77a] text-[#111111]" : "text-white/40 hover:text-white/65",
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {mode === "lump_sum" ? (
-            <PaymentAmountFields
-              allocation={allocations[0]}
-              onChange={(values) => updateAllocation(allocations[0].id, values)}
-            />
-          ) : (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-semibold text-white/65">Bills paid</p>
-                  <p className="mt-1 text-[11px] text-[#8b91a0]">Add rent, light bill, or any other charge.</p>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setAllocations((current) => [...current, emptyAllocation(crypto.randomUUID())])}
-                >
-                  <Plus className="size-3.5" /> Add bill
-                </Button>
-              </div>
-              {allocations.map((allocation, index) => (
-                <div key={allocation.id} className="border border-white/[0.09] bg-white/[0.018] p-4">
-                  <div className="mb-3 flex items-center justify-between">
-                    <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-white/45">Bill {index + 1}</p>
-                    {allocations.length > 1 && (
-                      <button
-                        type="button"
-                        aria-label={`Remove bill ${index + 1}`}
-                        onClick={() => setAllocations((current) => current.filter((item) => item.id !== allocation.id))}
-                        className="grid size-8 place-items-center text-[#df8a70] hover:bg-[#c96a4e]/10"
-                      >
-                        <Trash2 className="size-4" />
-                      </button>
+            <div>
+              <p className="mb-2 text-xs font-semibold text-white/65">Allocation</p>
+              <div className="grid grid-cols-2 border border-white/[0.08] bg-white/[0.02] p-1">
+                {([
+                  ["lump_sum", "Lump sum"],
+                  ["bill_wise", "Bill wise"],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={mode === value}
+                    onClick={() => changeMode(value)}
+                    className={cn(
+                      "h-9 text-xs font-bold transition-colors",
+                      mode === value ? "bg-[#e4c77a] text-[#111111]" : "text-white/40 hover:text-white/65",
                     )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {mode === "lump_sum" ? (
+              <PaymentAmountFields
+                allocation={allocations[0]}
+                onChange={(values) => updateAllocation(allocations[0].id, values)}
+              />
+            ) : (
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-semibold text-white/65">Bills paid</p>
+                    <p className="mt-1 text-[11px] text-[#8b91a0]">Add rent, light bill, or any other charge.</p>
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Charge type">
-                      <FormSelect
-                        className={inputClass}
-                        value={allocation.chargeType}
-                        onValueChange={(value) => updateAllocation(allocation.id, {
-                          chargeType: value as AllocationDraft["chargeType"],
-                        })}
-                        options={[
-                          { value: "rent", label: "Rent" },
-                          { value: "light_bill", label: "Light bill" },
-                          { value: "other", label: "Other" },
-                        ]}
-                      />
-                    </Field>
-                    <Field label="Bill number / month">
-                      <input
-                        className={inputClass}
-                        value={allocation.billReference}
-                        onChange={(event) => updateAllocation(allocation.id, { billReference: event.target.value })}
-                        placeholder="e.g. July 2026 or LB-104"
-                      />
-                    </Field>
-                    {allocation.chargeType === "other" && (
-                      <Field label="Description">
-                        <input
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setAllocations((current) => [...current, emptyAllocation(crypto.randomUUID())])}
+                  >
+                    <Plus className="size-3.5" /> Add bill
+                  </Button>
+                </div>
+                {allocations.map((allocation, index) => (
+                  <div key={allocation.id} className="border border-white/[0.09] bg-white/[0.018] p-4">
+                    <div className="mb-3 flex items-center justify-between">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-white/45">Bill {index + 1}</p>
+                      {allocations.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Remove bill ${index + 1}`}
+                          onClick={() => setAllocations((current) => current.filter((item) => item.id !== allocation.id))}
+                          className="grid size-8 place-items-center text-[#df8a70] hover:bg-[#c96a4e]/10"
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label="Charge type">
+                        <FormSelect
                           className={inputClass}
-                          value={allocation.description}
-                          onChange={(event) => updateAllocation(allocation.id, { description: event.target.value })}
-                          placeholder="Maintenance, parking, etc."
+                          value={allocation.chargeType}
+                          onValueChange={(value) => updateAllocation(allocation.id, {
+                            chargeType: value as AllocationDraft["chargeType"],
+                          })}
+                          options={[
+                            { value: "rent", label: "Rent" },
+                            { value: "light_bill", label: "Light bill" },
+                            { value: "other", label: "Other" },
+                          ]}
                         />
                       </Field>
-                    )}
-                    <PaymentAmountFields
-                      allocation={allocation}
-                      onChange={(values) => updateAllocation(allocation.id, values)}
-                      compact
-                    />
+                      <Field label="Bill number / month">
+                        <input
+                          className={inputClass}
+                          value={allocation.billReference}
+                          onChange={(event) => updateAllocation(allocation.id, { billReference: event.target.value })}
+                          placeholder="e.g. July 2026 or LB-104"
+                        />
+                      </Field>
+                      {allocation.chargeType === "other" && (
+                        <Field label="Description">
+                          <input
+                            className={inputClass}
+                            value={allocation.description}
+                            onChange={(event) => updateAllocation(allocation.id, { description: event.target.value })}
+                            placeholder="Maintenance, parking, etc."
+                          />
+                        </Field>
+                      )}
+                      <PaymentAmountFields
+                        allocation={allocation}
+                        onChange={(values) => updateAllocation(allocation.id, values)}
+                        compact
+                      />
+                    </div>
                   </div>
-                </div>
-              ))}
-            </section>
-          )}
+                ))}
+              </section>
+            )}
 
-          {state.errors?.allocations && <FieldError message={state.errors.allocations} />}
+            {state.errors?.allocations && <FieldError message={state.errors.allocations} />}
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Payment date">
-              <DatePickerInput
-                name="paidAt"
-                defaultValue={claim?.paidOn ?? new Date().toISOString().slice(0, 10)}
-                className={inputClass}
-                invalid={Boolean(state.errors?.paidAt)}
-                required
-              />
-              {state.errors?.paidAt && <FieldError message={state.errors.paidAt} />}
-            </Field>
-            <Field label="Payment method">
-              <FormSelect
-                className={inputClass}
-                name="method"
-                defaultValue={claim?.method === "cash" || claim?.method === "check" ? claim.method : "bank_transfer"}
-                options={[
-                  { value: "bank_transfer", label: "Bank transfer / UPI" },
-                  { value: "cash", label: "Cash" },
-                  { value: "check", label: "Cheque" },
-                  { value: "card", label: "Card" },
-                ]}
-              />
-            </Field>
-            <Field label="Transaction reference">
-              <input className={inputClass} name="reference" defaultValue={claim?.reference} placeholder="UTR, cheque no., etc." />
-            </Field>
-            <Field label="Note">
-              <input className={inputClass} name="note" defaultValue={claim?.note} placeholder="Optional note" />
-            </Field>
-          </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Payment date">
+                <DatePickerInput
+                  name="paidAt"
+                  defaultValue={editing?.paidAt ?? claim?.paidOn ?? new Date().toISOString().slice(0, 10)}
+                  className={inputClass}
+                  invalid={Boolean(state.errors?.paidAt)}
+                  required
+                />
+                {state.errors?.paidAt && <FieldError message={state.errors.paidAt} />}
+              </Field>
+              <Field label="Payment method">
+                <FormSelect
+                  className={inputClass}
+                  name="method"
+                  defaultValue={editing?.method ?? (claim?.method === "cash" || claim?.method === "check" ? claim.method : "bank_transfer")}
+                  options={Object.entries(paymentMethodLabels).map(([value, label]) => ({ value, label }))}
+                />
+              </Field>
+              <Field label="Transaction reference">
+                <input className={inputClass} name="reference" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={100} placeholder="UTR, cheque no., etc." />
+              </Field>
+              <Field label="Note">
+                <input className={inputClass} name="note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={1000} placeholder="Optional note" />
+              </Field>
+            </div>
 
-          <div className="flex items-center justify-between border border-[#e4c77a]/20 bg-[#e4c77a]/[0.055] px-4 py-3.5">
-            <span className="text-xs font-bold text-white/55">Total received</span>
-            <span className="font-display text-xl font-extrabold text-[#e4c77a]">{formatCurrency(total)}</span>
+            {!editing && !tenants.length && <p className="text-xs text-[#df8a70]">Add a tenant in an editable rental before recording a payment.</p>}
           </div>
-
-          <div aria-live="polite" className="min-h-5">
-            {state.status === "error" && <p className="text-xs font-medium text-[#c65c4d]">{state.message}</p>}
+          <div className="shrink-0 border-t border-border pt-3">
+            <div aria-live="polite">
+              {state.status === "error" && <p className="mb-2 text-xs font-medium text-[#df8a70]">{state.message}</p>}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <div>
+                <p className="text-xs text-muted-foreground">Total received</p>
+                <p className="text-lg font-bold tabular-nums text-primary">{formatCurrency(total)}</p>
+              </div>
+              <div className="ml-auto flex items-center gap-1">
+                <Button type="button" size="sm" variant="ghost" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
+                <Button type="submit" size="sm" disabled={pending || (!editing && !tenants.length) || total <= 0}>
+                  {pending ? <LoaderCircle className="size-4 animate-spin" /> : <Check className="size-4" />}
+                  {pending ? "Saving..." : editing ? "Save changes" : claim ? "Confirm payment" : "Save payment"}
+                </Button>
+              </div>
+            </div>
           </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
-            <Button type="submit" disabled={pending || !tenants.length || total <= 0}>
-              {pending ? <LoaderCircle className="size-4 animate-spin" /> : <Check className="size-4" />}
-              {pending ? "Saving..." : claim ? "Confirm payment" : "Save payment"}
-            </Button>
-          </div>
-          {!tenants.length && <p className="text-right text-xs text-[#c65c4d]">Add a tenant before recording a payment.</p>}
         </form>
       </DialogContent>
     </Dialog>

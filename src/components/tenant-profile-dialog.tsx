@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, CircleDollarSign, FileText, Mail, Phone, Printer, ReceiptText, WalletCards, Zap } from "lucide-react";
+import { CalendarDays, ChevronRight, CircleDollarSign, FileText, Mail, Phone, Printer, ReceiptText, WalletCards, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { ElectricityBillRecord } from "@/lib/electricity-billing";
@@ -28,6 +28,7 @@ export function TenantProfileDialog({
   rentBills,
   electricityBills,
   financialYearLabel,
+  onViewPayment,
   onViewLedger,
   onClose,
 }: {
@@ -37,6 +38,7 @@ export function TenantProfileDialog({
   rentBills: RentBillingSummary["bills"];
   electricityBills: ElectricityBillRecord[];
   financialYearLabel: string;
+  onViewPayment: (payment: PaymentRecord) => void;
   onViewLedger: (tenant: TenantRecord) => void;
   onClose: () => void;
 }) {
@@ -129,14 +131,15 @@ export function TenantProfileDialog({
               </div>
               <div className="max-h-[330px] divide-y divide-white/[0.08] overflow-y-auto">
                 {tenantPayments.length ? tenantPayments.map((payment) => (
-                  <div key={payment.id} className="flex items-center gap-3 px-5 py-3.5">
+                  <button key={payment.id} type="button" onClick={() => onViewPayment(payment)} aria-label={`Open payment ${payment.receiptNumber}`} className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                     <span className="grid size-9 shrink-0 place-items-center border border-[#7aa18b]/25 bg-[#7aa18b]/10 text-[#9bc4ab]"><CircleDollarSign className="size-4" /></span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-semibold text-[#edede8]">{payment.receiptNumber}</p>
-                      <p className="mt-0.5 text-[10px] text-white/35">{payment.date} · {payment.summary}</p>
-                    </div>
-                    <p className="text-xs font-semibold text-[#9bc4ab]">{formatCurrency(payment.amount)}</p>
-                  </div>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-semibold text-[#edede8]">{payment.receiptNumber}</span>
+                      <span className="mt-0.5 block truncate text-[10px] text-white/35">{payment.date} · {payment.summary}</span>
+                    </span>
+                    <span className="shrink-0 text-xs font-semibold text-[#9bc4ab]">{formatCurrency(payment.amount)}</span>
+                    <ChevronRight className="size-4 shrink-0 text-primary" aria-hidden="true" />
+                  </button>
                 )) : <EmptyRow text="No payments recorded for this tenant." />}
               </div>
             </section>
