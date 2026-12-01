@@ -44,6 +44,7 @@ export type RentBillingSummary = {
   overdueCount: number;
   collectionRate: number;
   bills: RentBillRecord[];
+  nextUnpaidBills: RentBillRecord[];
 };
 
 type DateParts = { year: number; month: number; day: number };
@@ -348,6 +349,13 @@ export async function getRentBilling(
   const pendingTotal =
     openingBalancePending + bills.reduce((sum, bill) => sum + bill.pending, 0);
   const overdueBills = bills.filter((bill) => bill.status === "Overdue");
+  // The ledger applies payments to earlier rent bills first, including prior years.
+  const nextUnpaidByTenant = new Map<string, RentBillRecord>();
+  for (const bill of bills) {
+    if (bill.pending > 0.005 && !nextUnpaidByTenant.has(bill.tenantId)) {
+      nextUnpaidByTenant.set(bill.tenantId, bill);
+    }
+  }
 
   return {
     financialYearLabel: financialYear.label,
@@ -363,5 +371,6 @@ export async function getRentBilling(
       openingBalancePending + overdueBills.reduce((sum, bill) => sum + bill.pending, 0),
     overdueCount: openingBalanceCount + overdueBills.length,
     bills: bills.filter((bill) => bill.billingPeriod >= financialYear.startPeriod).reverse(),
+    nextUnpaidBills: [...nextUnpaidByTenant.values()],
   };
 }

@@ -8,7 +8,9 @@ import { DatePickerInput, FormSelect } from "@/components/ui/form-controls";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { recordPayment, updatePayment, type PaymentActionState } from "@/app/dashboard/payments/actions";
 import type { PaymentRecord } from "@/lib/payments";
+import type { RentBillRecord } from "@/lib/rent-billing";
 import type { TenantRecord } from "@/lib/tenants";
+import { formatBillingMonth } from "@/lib/financial-year";
 import { cn, formatCurrency } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
 import { receiptMessage, whatsappLink } from "@/lib/whatsapp";
@@ -40,6 +42,7 @@ export function RecordPaymentDialog({
   open,
   onOpenChange,
   tenants,
+  rentBills,
   initialTenantId = "",
   initialAmount,
   landlordName,
@@ -49,6 +52,7 @@ export function RecordPaymentDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   tenants: TenantRecord[];
+  rentBills: RentBillRecord[];
   initialTenantId?: string;
   initialAmount?: number;
   landlordName: string;
@@ -59,6 +63,8 @@ export function RecordPaymentDialog({
   const [state, formAction, pending] = useActionState(editing ? updatePayment.bind(null, editing.id) : recordPayment, initialPaymentState);
   const { language } = useLanguage();
   const [mode, setMode] = useState(editing?.allocationMode ?? "lump_sum");
+  const [tenantId, setTenantId] = useState(initialTenantId);
+  const [amountEdited, setAmountEdited] = useState(false);
   const [reference, setReference] = useState(editing?.reference ?? claim?.reference ?? "");
   const [note, setNote] = useState(editing?.note ?? claim?.note ?? "");
   const [allocations, setAllocations] = useState<AllocationDraft[]>(editing?.allocations.length ? editing.allocations : [
@@ -69,6 +75,9 @@ export function RecordPaymentDialog({
       amount: editing ? String(editing.amount) : initialAmount && initialAmount > 0 ? String(Math.round(initialAmount * 100) / 100) : "",
     },
   ]);
+  const selectedTenant = tenants.find((tenant) => tenant.id === tenantId);
+  const rentBill = rentBills.find((bill) => bill.tenantId === tenantId);
+  const configuredTds = selectedTenant?.tdsEnabled ? selectedTenant.tdsRate : 0;
 
   useEffect(() => {
     if (state.status !== "success") return;
@@ -113,9 +122,25 @@ export function RecordPaymentDialog({
   }
 
   function updateAllocation(id: string, values: Partial<AllocationDraft>) {
+    if (values.amount !== undefined || values.gstRate !== undefined) setAmountEdited(true);
     setAllocations((current) =>
       current.map((allocation) => allocation.id === id ? { ...allocation, ...values } : allocation),
     );
+  }
+
+  function fillRentAmount(bill?: RentBillRecord) {
+    setAmountEdited(false);
+    setAllocations([{
+      ...emptyAllocation(),
+      description: "Monthly rent",
+      amount: bill && bill.tdsRate > 0 ? String(Math.round(bill.pending * 100) / 100) : "",
+    }]);
+  }
+
+  function changeTenant(nextTenantId: string) {
+    setTenantId(nextTenantId);
+    if (claim || mode !== "lump_sum" || amountEdited) return;
+    fillRentAmount(rentBills.find((bill) => bill.tenantId === nextTenantId));
   }
 
   const total = allocations.reduce((sum, allocation) => {
@@ -131,7 +156,7 @@ export function RecordPaymentDialog({
           <DialogDescription>
             {editing ? `${editing.receiptNumber} · ${editing.tenant}` : claim
               ? "Check the details against your bank or UPI app. Adjust the amount if you received something different."
-              : "Record a lump-sum receipt or allocate it bill by bill, including GST where applicable."}
+              : "Record the amount you received, as a lump sum or by bill."}
           </DialogDescription>
         </div>
         <form action={formAction} className="mt-3 flex min-h-0 flex-col">
@@ -154,7 +179,9 @@ export function RecordPaymentDialog({
                 required
                 className={inputClass}
                 name="tenantId"
-                defaultValue={initialTenantId}
+                value={tenantId}
+                onValueChange={changeTenant}
+                aria-label="Tenant"
                 invalid={Boolean(state.errors?.tenantId)}
                 placeholder="Select a tenant"
                 options={tenants.map((item) => ({
@@ -164,6 +191,28 @@ export function RecordPaymentDialog({
               />
               {state.errors?.tenantId && <FieldError message={state.errors.tenantId} />}
             </Field>}
+
+            {!editing && !claim && rentBill && rentBill.tdsRate > 0 && (
+              <section aria-label="Rent bill and TDS" className="space-y-2 border border-primary/20 bg-primary/5 p-3 text-xs">
+                <p className="font-semibold">Rent for {formatBillingMonth(rentBill.billingPeriod)}</p>
+                <dl className="grid grid-cols-3 gap-2 tabular-nums">
+                  <div><dt className="text-muted-foreground">Before TDS</dt><dd>{formatCurrency(rentBill.baseAmount + rentBill.gstAmount)}</dd></div>
+                  <div><dt className="text-muted-foreground">TDS ({rentBill.tdsRate}%)</dt><dd>−{formatCurrency(rentBill.tdsAmount)}</dd></div>
+                  <div><dt className="text-muted-foreground">Net billed</dt><dd className="font-semibold">{formatCurrency(rentBill.amount)}</dd></div>
+                </dl>
+                {rentBill.paid > 0.005 && <p>Remaining after earlier payments {formatCurrency(rentBill.pending)}</p>}
+                {mode === "lump_sum" && (Math.abs(Number(allocations[0].amount) - rentBill.pending) > 0.005 || Number(allocations[0].gstRate) > 0) && (
+                  <Button type="button" variant="outline" size="sm" onClick={() => fillRentAmount(rentBill)}>Use net rent balance</Button>
+                )}
+              </section>
+            )}
+            {!editing && !claim && configuredTds > 0 && (!rentBill || rentBill.tdsRate <= 0) && (
+              <p role="status" className="border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground">
+                {rentBill
+                  ? `This rent bill was issued without TDS and still shows ${formatCurrency(rentBill.pending)} due. The tenant now has ${configuredTds}% TDS configured. A lower payment will leave a balance on this bill.`
+                  : `This tenant has ${configuredTds}% TDS configured and no unpaid rent bill. Enter the amount you actually received.`}
+              </p>
+            )}
 
             <div>
               <p className="mb-2 text-xs font-semibold text-white/65">Allocation</p>
